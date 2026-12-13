@@ -162,6 +162,7 @@ final class MacGestureService: Service, @unchecked Sendable {
     private let displayManager = DisplayManager()
     @MainActor
     private lazy var controlCenter = ControlCenterController()
+    @MainActor private lazy var menuBarMetrics = MenuBarMetrics()
     private var captureObserver: NSObjectProtocol?
     private var captureActive = false
 
@@ -1019,11 +1020,34 @@ final class MacGestureService: Service, @unchecked Sendable {
         lock.unlock()
     }
 
-    func toggleControlCenter(trayX: Double, trayY: Double, trayW: Double, trayH: Double) throws {
+    func configureMenuBar(options: MenuBarOptions, onIcon: @escaping @Sendable (Data, [MenuBarColumn]) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.menuBarMetrics.configure(options, sensors: self.controlCenter.readSensors, onIcon: onIcon)
+        }
+    }
+
+    func setSystemMonitorEnabled(enabled: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            self?.controlCenter.setMonitorEnabled(enabled)
+        }
+    }
+
+    func setMonitorReader(read: @escaping @Sendable () -> MonitorSensors) {
+        DispatchQueue.main.async { [weak self] in
+            self?.controlCenter.readSensors = read
+        }
+    }
+
+    func menuOptionDown() -> Bool {
+        NSEvent.modifierFlags.contains(.option)
+    }
+
+    func toggleControlCenter(trayX: Double, trayY: Double, trayW: Double, trayH: Double, page: String) throws {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.ensureControlCenterCallback()
-            self.controlCenter.toggle(trayX: trayX, trayY: trayY, trayW: trayW, trayH: trayH)
+            self.controlCenter.toggle(trayX: trayX, trayY: trayY, trayW: trayW, trayH: trayH, page: page)
         }
     }
 

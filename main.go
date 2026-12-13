@@ -84,6 +84,8 @@ type config struct {
 	ScreenCleanShortcut  string         `json:"screenCleanShortcut,omitempty"`
 	KeyboardLockShortcut string         `json:"keyboardLockShortcut,omitempty"`
 	AutoCheckUpdate      *bool          `json:"autoCheckUpdate,omitempty"`
+	SystemMonitorDisabled bool          `json:"systemMonitorDisabled"`
+	MenuBar menuBarConfig `json:"menuBar"`
 }
 
 func (c config) autoCheckUpdateEnabled() bool {
@@ -94,6 +96,7 @@ func (c config) autoCheckUpdateEnabled() bool {
 }
 
 func exportFullConfigJSON(c config) ([]byte, error) {
+	c.MenuBar = c.MenuBar.migrate(c.Battery.MenuBarStyle)
 	c.Capture = capture.NormalizeConfig(c.Capture)
 	gesture.NormalizeConfig(&c.Gesture)
 	c.Display = display.NormalizeConfig(c.Display)
@@ -123,6 +126,10 @@ func importFullConfigJSON(data []byte, fallback config) (config, error) {
 		next.Display = display.NormalizeConfig(next.Display)
 		next.BLE = ble.NormalizeConfig(next.BLE)
 		next.Battery = battery.NormalizeConfig(next.Battery)
+		if _, hasMenu := probe["menuBar"]; !hasMenu && probe["battery"] != nil {
+			next.MenuBar.Items = nil
+		}
+		next.MenuBar = next.MenuBar.migrate(next.Battery.MenuBarStyle)
 		next.Keymap = keymap.NormalizeConfig(next.Keymap)
 		return next, nil
 	}
@@ -157,6 +164,11 @@ type app struct {
 	lastErr  string
 
 	tray *mygo.Tray
+	menuBarGeneration uint64
+	menuBarActive menuBarRenderKey
+	menuBarFrame *menuBarFrame
+	settingsMenuBarSync func()
+	panelShortcut string
 	menu *mygo.Menu
 
 	gestureSvc      gesturemod.Service
@@ -236,6 +248,7 @@ func (a *app) load() {
 	}
 	if err != nil {
 		a.firstRun = true
+		a.cfg.MenuBar = a.cfg.MenuBar.normalized()
 		gesture.NormalizeConfig(&a.cfg.Gesture)
 		a.cfg.BLE = ble.NormalizeConfig(a.cfg.BLE)
 		a.cfg.Display = display.NormalizeConfig(a.cfg.Display)
@@ -246,6 +259,7 @@ func (a *app) load() {
 		return
 	}
 	_ = json.Unmarshal(data, &a.cfg)
+	a.cfg.MenuBar = a.cfg.MenuBar.migrate(a.cfg.Battery.MenuBarStyle)
 	a.cfg.Capture = capture.NormalizeConfig(a.cfg.Capture)
 	prevVer := a.cfg.Gesture.ConfigVersion
 	gesture.NormalizeConfig(&a.cfg.Gesture)
@@ -404,57 +418,8 @@ func (a *app) setLogin(open bool) {
 	a.update()
 }
 
-// syncIcon shows whether the lock is on: the pin as is when it is, the pin
-// crossed out when it is paused.
 func (a *app) syncIcon() {
-	if a.tray == nil {
-		return
-	}
-	a.mu.Lock()
-	locked := a.cfg.Locked
-	batCfg := a.cfg.Battery
-	batInfo := a.batteryInfo
-	topUp := a.batteryTopUp
-	batCal := a.batteryCal
-	optState := a.batteryOptimisticState
-	optUntil := a.batteryOptimisticUntil
-	svc := a.gestureSvc
-	a.mu.Unlock()
-
-	style := batCfg.MenuBarStyle
-	if style == battery.MenuBarBatteryPercent && batInfo.Present {
-		activeOpt := ""
-		if optState != "" && time.Now().Before(optUntil) {
-			activeOpt = optState
-		}
-		state := battery.ResolveTrayState(batCfg, batInfo, topUp, batCal, activeOpt)
-		paused := (state == "paused")
-		discharging := (state == "discharging")
-		charging := (state == "charging")
-		var pngBytes []byte
-		title := ""
-		if svc != nil {
-			pngBytes = svc.TrayBatteryPNG(batInfo.Percent, state)
-		}
-		if len(pngBytes) == 0 {
-			pngBytes = battery.RenderTrayBatteryPNG(batInfo.Percent, charging, paused, discharging)
-			title = fmt.Sprintf("%d%%", batInfo.Percent)
-		}
-		_ = a.tray.SetIcon(pngBytes, true)
-		a.tray.SetTitle(title)
-		return
-	}
-
-	icon := trayStruckPNG
-	if locked {
-		icon = trayPNG
-	}
-	_ = a.tray.SetIcon(icon, true)
-	if style == battery.MenuBarIconPercent && batInfo.Present {
-		a.tray.SetTitle(fmt.Sprintf("%d%%", batInfo.Percent))
-	} else {
-		a.tray.SetTitle("")
-	}
+	mygo.RunOnMain(a.syncMenuData)
 }
 
 // buildMenu makes the menu once: its items are updated in place from then on,
@@ -531,27 +496,6 @@ func (a *app) buildMenu() {
 		{Role: mygo.RoleQuit},
 	}
 	a.menu = mygo.NewMenu(items)
-	if a.tray != nil {
-		a.tray.OnClick(func() {
-			a.mu.Lock()
-			svc := a.gestureSvc
-			tray := a.tray
-			a.mu.Unlock()
-			if svc == nil || tray == nil {
-				return
-			}
-			if !svc.IsControlCenterVisible() {
-				a.syncControlCenterForce()
-			}
-			b := tray.Bounds()
-			_ = svc.ToggleControlCenter(float64(b.X), float64(b.Y), float64(b.Width), float64(b.Height))
-		})
-		a.tray.OnRightClick(func() {
-			if a.menu != nil {
-				a.menu.Popup(nil)
-			}
-		})
-	}
 	a.syncIcon()
 	a.update()
 }
@@ -932,6 +876,7 @@ func (a *app) initGesture() {
 	cfg := a.cfg.Gesture
 	bleCfg := a.cfg.BLE
 	dispCfg := a.cfg.Display
+	monitorEnabled := !a.cfg.SystemMonitorDisabled
 	trusted := svc.IsTrusted()
 	a.trusted = trusted
 	a.inputTrusted = svc.IsInputMonitoringTrusted()
@@ -943,6 +888,11 @@ func (a *app) initGesture() {
 	a.mu.Unlock()
 
 	svc.SetAuxEventHandler(a.handleGestureEvent)
+	svc.SetMonitorReader(func() gesturemod.MonitorSensors {
+		cpu, gpu, rpm, limits := battery.ReadMonitorSensors()
+		return gesturemod.MonitorSensors{CPUC: cpu, GPUC: gpu, FanRPM: rpm, FanMax: limits}
+	})
+	svc.SetSystemMonitorEnabled(monitorEnabled)
 	svc.SetConfig(a.toNativeGestureConfig(cfg))
 	_ = svc.SetBLEConfig(toNativeBLEConfig(bleCfg))
 	_ = svc.SetBluetoothDeviceSettings(toNativeBluetoothDeviceSettings(bleCfg))
@@ -2740,6 +2690,18 @@ func (a *app) executeGestureRule(rule gesture.Rule, svc gesturemod.Service) {
 	}
 }
 
+func (a *app) setSystemMonitorEnabled(enabled bool) {
+	a.mu.Lock()
+	a.cfg.SystemMonitorDisabled = !enabled
+	svc := a.gestureSvc
+	a.mu.Unlock()
+	if svc != nil {
+		svc.SetSystemMonitorEnabled(enabled)
+	}
+	a.syncIcon()
+	a.save()
+}
+
 func (a *app) setAutoCheckUpdate(enabled bool) {
 	a.mu.Lock()
 	v := enabled
@@ -2950,19 +2912,9 @@ func main() {
 		a.login = mygo.App.OpenAtLogin()
 		a.mu.Unlock()
 
-		tray, err := mygo.NewTray(mygo.TrayOptions{
-			ID:             "main",
-			Icon:           trayPNG,
-			IconIsTemplate: true,
-			ToolTip:        "Tack",
-		})
-		if err != nil {
-			log.Println("tray:", err)
-			return
-		}
-		a.tray = tray
 		a.initGesture()
 		a.initCapture()
+		a.configureMenuBar()
 		a.buildMenu()
 		go a.loop()
 		go a.batteryLoop()
@@ -2983,6 +2935,11 @@ func main() {
 		}()
 	})
 	// The app lives in the menu bar, with no window to keep it running.
+	mygo.App.OnActivate(func(bool) {
+		if a.tray == nil {
+			a.openSettingsTab(11, false)
+		}
+	})
 	mygo.App.OnWindowAllClosed(func() {})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

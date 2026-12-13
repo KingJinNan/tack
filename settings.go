@@ -763,12 +763,14 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 	existingTabSig := a.settingsTabSig
 	a.mu.Unlock()
 	if existingWin != nil {
-		if triggerUpdateCheck {
+		if triggerUpdateCheck || initialTab == 11 {
 			existingWin.Update(func() {
 				if existingTabSig != nil {
 					existingTabSig.Set(initialTab)
 				}
 			})
+		}
+		if triggerUpdateCheck {
 			a.startUpdateCheck()
 		}
 		mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
@@ -875,6 +877,14 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 	inputCurrentSig := ui.NewSignal(st.current)
 	inputSourcesSig := ui.NewSignalFunc(append([]tis.Source(nil), st.sources...), deepEqual)
 	loginEnabledSig := ui.NewSignal(a.loginNow())
+	menuPage := newMenuBarSettings(st.cfg.MenuBar, a.setMenuBar)
+	refreshMenuPreview := func() {
+		if tabSig.Peek() == 11 {
+			menuPage.updatePreview(a.menuBarFrame, a.tray != nil && a.tray.Dark())
+		}
+	}
+	refreshMenuPreview()
+	monitorEnabledSig := ui.NewSignal(!st.cfg.SystemMonitorDisabled)
 
 	// Tab 5: Display Management signals & helpers
 	var initialDisplays []gesturemod.DisplayInfo
@@ -1308,26 +1318,6 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 			return 15
 		}
 	}
-	menuBarStyleToIdx := func(style string) int {
-		switch style {
-		case battery.MenuBarBatteryPercent:
-			return 1
-		case battery.MenuBarIconPercent:
-			return 2
-		default:
-			return 0
-		}
-	}
-	idxToMenuBarStyle := func(i int) string {
-		switch i {
-		case 1:
-			return battery.MenuBarBatteryPercent
-		case 2:
-			return battery.MenuBarIconPercent
-		default:
-			return battery.MenuBarIcon
-		}
-	}
 
 	batLimitSteps := []int{80, 85, 90, 95, 100}
 	limitToIdx := func(lim int) int {
@@ -1366,7 +1356,6 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 	batAutoDischargeSig := ui.NewSignal(batCfg.AutoDischarge)
 	batCalMinIdxSig := ui.NewSignal(calMinToIdx(batCfg.CalibrationMin))
 	batLastCalAtSig := ui.NewSignal(batCfg.LastCalibratedAt)
-	batMenuBarIdxSig := ui.NewSignal(menuBarStyleToIdx(batCfg.MenuBarStyle))
 	batHelperBusySig := ui.NewSignal(false)
 	batHelperErrSig := ui.NewSignal("")
 
@@ -1391,7 +1380,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 			AutoDischarge:    batAutoDischargeSig.Peek(),
 			CalibrationMin:   idxToCalMin(batCalMinIdxSig.Peek()),
 			LastCalibratedAt: a.state().cfg.Battery.LastCalibratedAt,
-			MenuBarStyle:     idxToMenuBarStyle(batMenuBarIdxSig.Peek()),
+			MenuBarStyle:     a.state().cfg.Battery.MenuBarStyle,
 		})
 		a.setBatteryConfig(next)
 	}
@@ -1511,6 +1500,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 	screenCleanShortcutSig := ui.NewSignal(st.cfg.ScreenCleanShortcut)
 	keyboardLockShortcutSig := ui.NewSignal(st.cfg.KeyboardLockShortcut)
 	capturePage.otherShortcuts = []captureShortcut{
+		{"菜单栏面板", menuPage.shortcut},
 		{"窗口切换", switcherShortcutSig},
 		{"键盘背光", dispKbShortcutSig},
 		{"屏幕清洁", screenCleanShortcutSig},
@@ -1755,6 +1745,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 		MinHeight: 520,
 		StateKey:  "settings-v3",
 		Content: ui.View(func() {
+			ui.Watch(tabSig.Get, func(_, _ int) { refreshMenuPreview() })
 			// Sync scope label selection -> scopeBundleSig
 			initScopeEffect := true
 			ui.Effect(func() {
@@ -1927,6 +1918,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 					{
 						Title: "系统",
 						Items: []sidebarNavItem{
+							{Index: 11, Label: "菜单栏", Symbol: "menubar.rectangle", Color: "#0891B2"},
 							{Index: 8, Label: "通用", Symbol: "gearshape.fill", Color: "#6B7280"},
 						},
 					},
@@ -1936,8 +1928,8 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 					s.NoShrink(true),
 					s.Height(s.Fill),
 					s.Background(s.Palette.Surface),
-					s.Padding(14, 10),
-					s.Gap(4),
+					s.Padding(10, 10),
+					s.Gap(2),
 				).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(2, 8, 12, 8)).Children(func() {
 						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -5791,23 +5783,8 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 									})
 								})
 
-								// Card 4: 菜单栏显示
-								ui.Column().Style(
-									s.Width(s.Fill),
-									s.Background(s.Palette.Surface),
-									s.BorderWidth(1),
-									s.BorderColor(s.Palette.Border),
-									s.Radius(10),
-									s.Padding(12, 14),
-									s.Gap(8),
-								).Children(func() {
-									ui.Text("菜单栏显示").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-										ui.Text("状态栏图标样式").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-										ui.Segmented(batMenuBarIdxSig, "仅应用图标", "电池图标 + 百分比", "应用图标 + 百分比").Label("状态栏图标样式").OnChange(func() {
-											persistBatteryConfig()
-										})
-									})
+								captureField("电池图标与数字电量", func() {
+									ui.Button("前往菜单栏设置").OnClick(func() { tabSig.Set(11) })
 								})
 							})
 						})
@@ -5836,6 +5813,21 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 									ui.Switch(loginEnabledSig, "").Label("开机自动启动").OnChange(func() {
 										a.setLogin(loginEnabledSig.Peek())
 										loginEnabledSig.Set(a.loginNow())
+									})
+								})
+
+								ui.Row().Style(
+									s.Width(s.Fill), s.Background(s.Palette.Surface),
+									s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+									s.Radius(10), s.Padding(12, 14),
+									s.Align(s.Center), s.Justify(s.SpaceBetween),
+								).Children(func() {
+									ui.Column().Style(s.Gap(2)).Children(func() {
+										ui.Text("系统监控").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+										ui.Text("在浮窗顶部显示监控页，关闭后停止监控采样并清空缓存").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									})
+									ui.Switch(monitorEnabledSig, "").Label("系统监控").OnChange(func() {
+										a.setSystemMonitorEnabled(monitorEnabledSig.Peek())
 									})
 								})
 
@@ -6027,6 +6019,8 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 														}
 														a.setAutoCheckUpdate(imported.autoCheckUpdateEnabled())
 														autoCheckUpdateSig.Set(imported.autoCheckUpdateEnabled())
+														a.setSystemMonitorEnabled(!imported.SystemMonitorDisabled)
+														monitorEnabledSig.Set(!imported.SystemMonitorDisabled)
 														syncingCleanLock = true
 														screenCleanShortcutSig.Set(imported.ScreenCleanShortcut)
 														keyboardLockShortcutSig.Set(imported.KeyboardLockShortcut)
@@ -6040,7 +6034,6 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 														batAutoDischargeSig.Set(ib.AutoDischarge)
 														batCalMinIdxSig.Set(calMinToIdx(ib.CalibrationMin))
 														batLastCalAtSig.Set(ib.LastCalibratedAt)
-														batMenuBarIdxSig.Set(menuBarStyleToIdx(ib.MenuBarStyle))
 														a.setBatteryConfig(ib)
 														ikm := keymap.NormalizeConfig(imported.Keymap)
 														kmThresholdSig.Set(ikm.HoldThresholdMs)
@@ -6050,6 +6043,8 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 														applyLoadedConfig(imported.Gesture)
 														a.applyGestureConfigWithSource(imported.Gesture, true)
 														capturePage.load(imported.Capture)
+														menuPage.load(imported.MenuBar)
+														a.setMenuBar(imported.MenuBar)
 														ioStatusSig.Set("已导入")
 													})
 												}
@@ -6173,12 +6168,23 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 							})
 						})
 					},
+					func() {
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Gap(10)).Children(func() {
+							pageHeader("菜单栏", "选择常驻指标、排列方式和浮窗操作")
+							menuPage.view(monitorEnabledSig)
+						})
+					},
 				).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 				})
 			})
 		}),
 	}
 	win = mygo.NewWindow(opts)
+	a.settingsMenuBarSync = func() {
+		if tabSig.Peek() == 11 {
+			win.Update(refreshMenuPreview)
+		}
+	}
 	a.settingsDisplaySync = func() {
 		if win != nil {
 			win.Update(func() {
@@ -6213,6 +6219,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 		}
 		a.mu.Lock()
 		a.settingsWin = nil
+		a.settingsMenuBarSync = nil
 		a.settingsTrusted = nil
 		a.settingsInputTrusted = nil
 		a.settingsLogiStatus = nil

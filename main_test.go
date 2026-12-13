@@ -11,6 +11,23 @@ import (
 	gesturemod "tack/modules/gesture"
 )
 
+func TestMonitorConfigRoundTrip(t *testing.T) {
+	old, err := importFullConfigJSON([]byte(`{"gesture":{}}`), config{})
+	if err != nil || old.SystemMonitorDisabled {
+		t.Fatalf("legacy settings should enable monitoring: %v", err)
+	}
+	for _, disabled := range []bool{false, true} {
+		data, err := exportFullConfigJSON(config{SystemMonitorDisabled: disabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := importFullConfigJSON(data, config{SystemMonitorDisabled: !disabled})
+		if err != nil || got.SystemMonitorDisabled != disabled {
+			t.Fatalf("monitor disabled=%v: import failed: %v", disabled, err)
+		}
+	}
+}
+
 func TestGestureSwitchIndependentFromOtherListeners(t *testing.T) {
 	a := &app{}
 	for _, enabled := range []bool{false, true} {

@@ -270,6 +270,63 @@ func writeSMCKeyConn(conn uint32, key string, data []byte) error {
 	return err
 }
 
+// ReadMonitorSensors batches read-only telemetry on one short-lived connection.
+// Missing temperature sensors return zero. A stopped fan is a valid reading.
+func ReadMonitorSensors() (cpu, gpu float64, rpm, limits []int) {
+	smcMu.Lock()
+	defer smcMu.Unlock()
+	conn, err := openSMC()
+	if err != nil {
+		return
+	}
+	defer ioServiceClose(conn)
+	read := func(key string) float64 {
+		b, typ, err := readSMCKeyConn(conn, key)
+		if err == nil {
+			return sensorValue(b, typ)
+		}
+		return -1
+	}
+	average := func(keys ...string) float64 {
+		var sum, n float64
+		for _, key := range keys {
+			if v := read(key); v > 0 && v < 130 {
+				sum += v
+				n++
+			}
+		}
+		if n == 0 {
+			return 0
+		}
+		return sum / n
+	}
+	cpu = average("Tp01", "Tp05", "Tp09", "Tp0D", "Tp0H", "Tp0L", "Tp0P", "Tp0T", "Tp0X", "Tp0b", "TC0P")
+	gpu = average("Tg05", "Tg0D", "Tg0L", "Tg0T", "TG0P")
+	count := read("FNum")
+	for i := 0; i < 8 && float64(i) < count; i++ {
+		key := fmt.Sprintf("F%d", i)
+		if v := read(key + "Ac"); v >= 0 && v < 30000 {
+			rpm = append(rpm, int(math.Round(v)))
+			limits = append(limits, int(math.Round(read(key+"Mx"))))
+		}
+	}
+	return
+}
+
+func sensorValue(b []byte, typ string) float64 {
+	switch {
+	case len(b) == 4 && typ == "flt ":
+		return float64(math.Float32frombits(binary.LittleEndian.Uint32(b)))
+	case len(b) == 2 && typ == "sp78":
+		return float64(int16(binary.BigEndian.Uint16(b))) / 256
+	case len(b) == 2 && typ == "fpe2":
+		return float64(binary.BigEndian.Uint16(b)) / 4
+	case len(b) == 1 && typ == "ui8 ":
+		return float64(b[0])
+	}
+	return -1
+}
+
 // ReadTemperatureC reads the battery temperature sensor (TB0T) in Celsius.
 func ReadTemperatureC() (float64, bool) {
 	raw, dtype, err := ReadSMCKey("TB0T")

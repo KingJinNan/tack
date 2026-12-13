@@ -109,7 +109,11 @@ type Service interface {
 	LockScreenNow() error
 
 	SetAuxEventHandler(onEvent func(Event))
-	ToggleControlCenter(trayX, trayY, trayW, trayH float64) error
+	SetMonitorReader(read func() MonitorSensors)
+	SetSystemMonitorEnabled(enabled bool)
+	ConfigureMenuBar(options MenuBarOptions, onIcon func([]byte, []MenuBarColumn))
+	MenuOptionDown() bool
+	ToggleControlCenter(trayX, trayY, trayW, trayH float64, page string) error
 	UpdateControlCenter(state ControlCenterState) error
 	HideControlCenter() error
 	IsControlCenterVisible() bool
@@ -303,6 +307,27 @@ type InputSourceInfo struct {
 	ID              string
 	Name            string
 	SettingsAppPath string
+}
+
+// MenuBarColumn describes the actual rendered width in points. Stacked
+// columns contain two consecutive items, with the first one on top.
+type MenuBarColumn struct {
+	Width   int
+	Stacked bool
+}
+
+type MenuBarOptions struct {
+	Items []string
+	Compact bool
+	Seconds int
+	Icon    []byte
+	Battery []byte
+	Percent string
+}
+
+type MonitorSensors struct {
+	CPUC, GPUC     float64
+	FanRPM, FanMax []int
 }
 
 type ControlCenterState struct {

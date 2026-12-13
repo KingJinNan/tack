@@ -8,7 +8,7 @@ final class ControlCenterController: NSObject {
     private var resignObserver: NSObjectProtocol?
     private var lastClosedAt: CFAbsoluteTime = 0
 
-    private var currentState = ControlCenterState(
+    private(set) var currentState = ControlCenterState(
         bleEnabled: false,
         bleDeviceName: "",
         blerssi: 0,
@@ -60,6 +60,28 @@ final class ControlCenterController: NSObject {
 
     // UI references for live updates
     private var rootStack: NSStackView?
+    private var controls: NSStackView?
+    private var monitor: SystemMonitorView?
+    var readSensors: (@Sendable () -> MonitorSensors)?
+    private var pageSelector: NSSegmentedControl?
+    private var monitorEnabled = false
+    let monitoring = MonitorSession()
+
+    func setMonitorEnabled(_ enabled: Bool) {
+        guard monitorEnabled != enabled else { return }
+        monitorEnabled = enabled
+        if enabled {
+            monitoring.start(view: nil, readSensors: readSensors)
+        } else {
+            monitoring.stop(clearCache: true)
+            if let selector = pageSelector, monitor != nil {
+                selector.selectedSegment = 0
+                changePage(selector)
+            }
+        }
+        pageSelector?.isHidden = !enabled
+        resizePanelToFit()
+    }
     private var effectView: NSVisualEffectView?
     private var displaysStack: NSStackView?
     private var lastDisplaysStructureKey: String = ""
@@ -101,12 +123,24 @@ final class ControlCenterController: NSObject {
     private var updateBadgeView: NSView?
     private var updateLabel: NSTextField?
 
-    func toggle(trayX: Double, trayY: Double, trayW: Double, trayH: Double) {
+    func selectPage(_ page: String) -> Bool {
+        guard page == "control" || page == "monitor" else { return false }
+        let showMonitor = page == "monitor" && monitorEnabled
+        guard showMonitor != (monitor != nil) else { return false }
+        if panel == nil { buildPanel() }
+        guard let selector = pageSelector else { return false }
+        selector.selectedSegment = showMonitor ? 1 : 0
+        changePage(selector)
+        return true
+    }
+
+    func toggle(trayX: Double, trayY: Double, trayW: Double, trayH: Double, page: String) {
+        let changed = selectPage(page)
         if let p = panel, p.isVisible {
-            hide()
+            if !changed { hide() }
             return
         }
-        if CFAbsoluteTimeGetCurrent() - lastClosedAt < 0.25 {
+        if !changed && CFAbsoluteTimeGetCurrent() - lastClosedAt < 0.25 {
             return
         }
         show(trayX: trayX, trayY: trayY, trayW: trayW, trayH: trayH)
@@ -118,6 +152,7 @@ final class ControlCenterController: NSObject {
     }
 
     func hide() {
+        monitoring.stop()
         removeMonitors()
         if let p = panel, p.isVisible {
             lastClosedAt = CFAbsoluteTimeGetCurrent()
@@ -153,6 +188,7 @@ final class ControlCenterController: NSObject {
         panel.setFrameOrigin(NSPoint(x: originX, y: originY))
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
+        if let monitor { monitoring.start(view: monitor, readSensors: readSensors) }
         NSApp.activate(ignoringOtherApps: false)
 
         NSAnimationContext.runAnimationGroup { ctx in
@@ -162,7 +198,8 @@ final class ControlCenterController: NSObject {
         installMonitors()
     }
 
-    private func buildPanel() {
+    @discardableResult
+    func buildPanel() -> NSPanel {
         let width: CGFloat = 320
         let contentWidth: CGFloat = 296
 
@@ -197,19 +234,35 @@ final class ControlCenterController: NSObject {
             self.presetButton?.layer?.backgroundColor = CCTheme.iconInactiveBg
         }
 
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 8
+        container.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(container)
+        rootStack = container
+        let selector = NSSegmentedControl(labels: ["控制中心", "系统监控"], trackingMode: .selectOne,
+                                          target: self, action: #selector(changePage(_:)))
+        selector.selectedSegment = 0
+        selector.segmentDistribution = .fillEqually
+        selector.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        container.addArrangedSubview(selector)
+        pageSelector = selector
+        selector.isHidden = !monitorEnabled
+
         let root = NSStackView()
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 8
         root.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(root)
-        rootStack = root
+        container.addArrangedSubview(root)
+        controls = root
         effectView = effect
 
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
-            root.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
-            root.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
+            container.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
+            container.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
+            container.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
         ])
 
         // 0. Displays Card
@@ -549,15 +602,41 @@ final class ControlCenterController: NSObject {
 
         p.contentView = effect
         effect.layoutSubtreeIfNeeded()
-        let fittingHeight = ceil(root.fittingSize.height) + 24
+        let fittingHeight = ceil(container.fittingSize.height) + 24
         let finalSize = NSSize(width: width, height: max(180, fittingHeight))
         effect.frame = NSRect(origin: .zero, size: finalSize)
         p.setContentSize(finalSize)
         panel = p
+        return p
+    }
+
+    @objc private func changePage(_ sender: NSSegmentedControl) {
+        guard let container = rootStack, let controls else { return }
+        if sender.selectedSegment == 1 {
+            guard monitorEnabled, monitor == nil else { return }
+            controls.removeFromSuperview()
+            let view = SystemMonitorView(frame: .zero)
+            container.addArrangedSubview(view)
+            monitor = view
+            view.updateBattery(currentState)
+            if isVisible { monitoring.start(view: view, readSensors: readSensors) }
+        } else {
+            guard let monitor else { return }
+            monitoring.stop()
+            monitor.removeFromSuperview()
+            self.monitor = nil
+            container.addArrangedSubview(controls)
+            refreshUI()
+        }
+        resizePanelToFit()
     }
 
     private func refreshUI() {
         let s = currentState
+        if let monitor {
+            if monitor.updateBattery(s) { resizePanelToFit() }
+            return
+        }
         refreshDisplaysCard(state: s)
         refreshBluetoothDevicesCard(state: s)
         refreshBatteryCard(state: s)
@@ -2086,7 +2165,7 @@ private final class CCEffectView: NSVisualEffectView {
     }
 }
 
-private final class CCThemedCardView: NSView {
+final class CCThemedCardView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
