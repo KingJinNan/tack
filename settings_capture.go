@@ -212,10 +212,11 @@ func (p *captureSettings) view(win *mygo.Window, section *ui.Signal[int], truste
 						captureNote(func() string { return "前缀不能为空或包含 / 和冒号，仍使用上次有效值" }, s.Palette.Warning)
 					})
 					toggle("添加 1 px 边框", &c.Border)
-					sound := ui.NewSignal("关闭")
+					soundLabel := "关闭"
 					if c.Sound {
-						sound.Set("声音")
+						soundLabel = "声音"
 					}
+					sound := ui.NewSignal(soundLabel)
 					captureField("截图音效", func() {
 						ui.Select(sound, []string{"声音", "关闭"}).Label("截图音效").OnChange(func() {
 							c.Sound = sound.Peek() == "声音"
@@ -225,12 +226,13 @@ func (p *captureSettings) view(win *mygo.Window, section *ui.Signal[int], truste
 				})
 				captureCard("截图偏好", func() {
 					exits := []string{"无", "单击鼠标右键", "双击鼠标右键"}
-					exit := ui.NewSignal(exits[1])
+					exitLabel := exits[1]
 					if c.DisableRight {
-						exit.Set(exits[0])
+						exitLabel = exits[0]
 					} else if c.DoubleRight {
-						exit.Set(exits[2])
+						exitLabel = exits[2]
 					}
+					exit := ui.NewSignal(exitLabel)
 					captureField("退出截屏", func() {
 						ui.Select(exit, exits).Label("退出截屏").OnChange(func() {
 							c.DisableRight = exit.Peek() == exits[0]
@@ -268,10 +270,11 @@ func (p *captureSettings) view(win *mygo.Window, section *ui.Signal[int], truste
 				})
 				captureCard("贴图操作", func() {
 					methods := []string{"鼠标滚轮", "⌘ + 鼠标滚轮"}
-					method := ui.NewSignal(methods[0])
+					methodLabel := methods[0]
 					if c.Reverse {
-						method.Set(methods[1])
+						methodLabel = methods[1]
 					}
+					method := ui.NewSignal(methodLabel)
 					captureField("钉图缩放", func() {
 						ui.Select(method, methods).Label("钉图缩放").OnChange(func() {
 							c.Reverse = method.Peek() == methods[1]
