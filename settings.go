@@ -1197,6 +1197,8 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 	}
 	switcherModeIdxSig := ui.NewSignal(initialSwitcherModeIdx)
 	screenRecTrustedSig := ui.NewSignal(screenRecInitial)
+	capturePage := newCaptureSettings(st.cfg.Capture, a.setCaptureConfig, a.runCapture, a.captureDisplays)
+	captureSection := ui.NewSignal(0)
 	clonePinned := func(in []gesture.PinnedApp) []gesture.PinnedApp {
 		return append([]gesture.PinnedApp(nil), in...)
 	}
@@ -1508,6 +1510,12 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 
 	screenCleanShortcutSig := ui.NewSignal(st.cfg.ScreenCleanShortcut)
 	keyboardLockShortcutSig := ui.NewSignal(st.cfg.KeyboardLockShortcut)
+	capturePage.otherShortcuts = []captureShortcut{
+		{"窗口切换", switcherShortcutSig},
+		{"键盘背光", dispKbShortcutSig},
+		{"屏幕清洁", screenCleanShortcutSig},
+		{"键盘锁定", keyboardLockShortcutSig},
+	}
 	syncingCleanLock := false
 	updateCheckingSig := ui.NewSignal(initialUpdate.checking)
 	updateInstallingSig := ui.NewSignal(initialUpdate.installing)
@@ -1544,25 +1552,25 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 
 	persistConfig := func() {
 		next := gesture.Config{
-			ConfigVersion:  cfg.ConfigVersion,
-			Enabled:        enabledSig.Peek(),
-			Threshold:      thresholdSig.Peek(),
-			IdleCancelMs:   int(math.Round(idleCancelMsSig.Peek())),
-			ShowTrail:      showTrailSig.Peek(),
-			ShowHUD:        showHUDSig.Peek(),
-			TrailColor:     trailColorSig.Peek(),
-			TrailWidth:     trailWidthSig.Peek(),
-			Rules:          cloneRules(rulesSig.Peek()),
-			Excluded:       cloneExcluded(excludedSig.Peek()),
-			Layout:         layout.snapshot(),
-			ButtonsEnabled:   buttonsEnabledSig.Peek(),
-			Buttons:          cloneButtonRules(buttonsSig.Peek()),
-			ReverseScroll:    reverseScrollSig.Peek(),
-			ScrollSpeed:      scrollSpeedOptions[scrollSpeedIdxSig.Peek()],
+			ConfigVersion:        cfg.ConfigVersion,
+			Enabled:              enabledSig.Peek(),
+			Threshold:            thresholdSig.Peek(),
+			IdleCancelMs:         int(math.Round(idleCancelMsSig.Peek())),
+			ShowTrail:            showTrailSig.Peek(),
+			ShowHUD:              showHUDSig.Peek(),
+			TrailColor:           trailColorSig.Peek(),
+			TrailWidth:           trailWidthSig.Peek(),
+			Rules:                cloneRules(rulesSig.Peek()),
+			Excluded:             cloneExcluded(excludedSig.Peek()),
+			Layout:               layout.snapshot(),
+			ButtonsEnabled:       buttonsEnabledSig.Peek(),
+			Buttons:              cloneButtonRules(buttonsSig.Peek()),
+			ReverseScroll:        reverseScrollSig.Peek(),
+			ScrollSpeed:          scrollSpeedOptions[scrollSpeedIdxSig.Peek()],
 			SwitcherShortcut:     switcherShortcutSig.Peek(),
 			SwitcherShortcutMode: switcherModeSig.Peek(),
-			PinnedApps:       clonePinned(pinnedAppsSig.Peek()),
-			RunningAppOrder:  append([]string(nil), a.state().cfg.Gesture.RunningAppOrder...),
+			PinnedApps:           clonePinned(pinnedAppsSig.Peek()),
+			RunningAppOrder:      append([]string(nil), a.state().cfg.Gesture.RunningAppOrder...),
 		}
 		gesture.NormalizeConfig(&next)
 		a.applyGestureConfigWithSource(next, true)
@@ -1910,6 +1918,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 							{Index: 3, Label: "鼠标与滚轮", Symbol: "computermouse.fill", Color: "#F97316"},
 							{Index: 4, Label: "窗口切换", Symbol: "macwindow.on.rectangle", Color: "#14B8A6"},
 							{Index: 9, Label: "窗口布局", Symbol: "rectangle.split.2x2.fill", Color: "#6366F1"},
+							{Index: 10, Label: "截图与贴图", Symbol: "camera.viewfinder", Color: "#DB2777"},
 							{Index: 5, Label: "蓝牙", Symbol: "dot.radiowaves.left.and.right", Color: "#3B82F6"},
 							{Index: 6, Label: "显示器", Symbol: "display", Color: "#06B6D4"},
 							{Index: 7, Label: "电池", Symbol: "battery.75percent", Color: "#22C55E"},
@@ -1958,7 +1967,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 							item := nav
 							ui.Row().Style(
 								s.Width(s.Fill),
-								s.Padding(7, 10),
+								s.Padding(5, 10),
 								s.Radius(8),
 								s.Align(s.Center),
 								s.Gap(8),
@@ -1986,8 +1995,8 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 					}
 				})
 
-				// Right Content Area
 				ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(s.Palette.Border), s.NoShrink(true))
+				// Right Content Area
 				ui.Column().Style(
 					s.Width(0),
 					s.Grow(1),
@@ -2060,7 +2069,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 						})
 					})
 
-					// Tab panels (5 sidebar sections)
+					// Tab panels
 					ui.TabPanels(tabSig,
 						// Tab 0: Input Method (standalone)
 						func() {
@@ -5932,7 +5941,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 											_ = a.gestureSvc.OpenInputMonitoringSettings()
 										}
 									})
-									permRow("屏幕录制", "悬停多窗口卡片时显示实时窗口缩略图预览", func() bool { return screenRecTrustedSig.Get() }, func() {
+									permRow("屏幕录制", "截图、屏幕二维码识别和实时窗口缩略图预览", func() bool { return screenRecTrustedSig.Get() }, func() {
 										if a.gestureSvc != nil {
 											_ = a.gestureSvc.OpenScreenRecordingSettings()
 										}
@@ -5953,7 +5962,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 								).Children(func() {
 									ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
 										ui.Text("配置备份与恢复").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-										ui.Text("导出或导入 Tack 全部配置（包含输入法、手势、鼠标与滚轮、窗口切换与布局等）").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+										ui.Text("导出或导入 Tack 全部配置，包含截图与贴图设置，不含图片文件").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 									})
 									ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 										ui.Show(func() bool { return ioStatusSig.Get() != "" }, func() {
@@ -6040,6 +6049,7 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 														a.setKeymapConfig(ikm)
 														applyLoadedConfig(imported.Gesture)
 														a.applyGestureConfigWithSource(imported.Gesture, true)
+														capturePage.load(imported.Capture)
 														ioStatusSig.Set("已导入")
 													})
 												}
@@ -6146,6 +6156,20 @@ func (a *app) openSettingsTab(initialTab int, triggerUpdateCheck bool) {
 									gestureSubTabSig.Set(0)
 								}
 								tabSig.Set(index)
+							})
+						})
+					},
+					func() {
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Gap(10)).Children(func() {
+							pageHeader("截图与贴图", "设置截图快捷键、贴图外观和拖放架的显示方式")
+							capturePage.view(win, captureSection, screenRecTrustedSig, func() {
+								if a.gestureSvc != nil {
+									_ = a.gestureSvc.OpenScreenRecordingSettings()
+								}
+							}, func() {
+								if a.gestureSvc != nil {
+									screenRecTrustedSig.Set(a.gestureSvc.IsScreenRecordingTrusted())
+								}
 							})
 						})
 					},

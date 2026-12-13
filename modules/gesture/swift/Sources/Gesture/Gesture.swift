@@ -36,6 +36,30 @@ private enum GestureServiceError: LocalizedError {
     }
 }
 
+// Capture suppresses gestures, but physical wheel preferences still apply to the target app.
+func usesMouseWheelPreferences(captureActive: Bool, tracking: Bool) -> Bool {
+    captureActive || !tracking
+}
+
+func applyMouseWheelPreferences(_ event: CGEvent, reverse: Bool, speed: Double) {
+    guard event.getIntegerValueField(.scrollWheelEventIsContinuous) == 0,
+          event.getIntegerValueField(.eventSourceUserData) != kTackSyntheticTag else { return }
+    let scale = (reverse ? -1.0 : 1.0) * (speed > 0 ? speed : 1)
+    guard scale != 1 else { return }
+    let d1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+    let p1 = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+    let f1 = event.getIntegerValueField(.scrollWheelEventFixedPtDeltaAxis1)
+    var newD1 = Int64((Double(d1) * scale).rounded())
+    if d1 != 0 && newD1 == 0 {
+        newD1 = (Double(d1) * scale) >= 0 ? 1 : -1
+    }
+    let newP1 = Int64((Double(p1) * scale).rounded())
+    let newF1 = Int64((Double(f1) * scale).rounded())
+    event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: newD1)
+    event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: newP1)
+    event.setIntegerValueField(.scrollWheelEventFixedPtDeltaAxis1, value: newF1)
+}
+
 struct RecorderProtection {
     var shortcut = false
     var overPad = false
@@ -138,8 +162,30 @@ final class MacGestureService: Service, @unchecked Sendable {
     private let displayManager = DisplayManager()
     @MainActor
     private lazy var controlCenter = ControlCenterController()
+    private var captureObserver: NSObjectProtocol?
+    private var captureActive = false
 
     init() {
+        captureObserver = NotificationCenter.default.addObserver(
+            forName: .init("dev.sgaxun.tack.capture.active"), object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let active = note.object as? Bool else { return }
+            self.lock.lock()
+            self.captureActive = active
+            let interrupted = active && self.isTracking
+            let callback = self.onEvent
+            if interrupted {
+                self.idleWorkItem?.cancel()
+                self.isTracking = false
+                self.isGestureActive = false
+                self.wheelTriggered = false
+            }
+            self.lock.unlock()
+            if interrupted {
+                Task { @MainActor in self.overlay.finish() }
+                callback?(Event(kind: "cancel", x: 0, y: 0, bundleID: "", extra: ""))
+            }
+        }
         bleController.onStatusChange = { [weak self] in
             guard let self else { return }
             self.lock.lock()
@@ -196,6 +242,7 @@ final class MacGestureService: Service, @unchecked Sendable {
     }
 
     deinit {
+        if let captureObserver { NotificationCenter.default.removeObserver(captureObserver) }
         if let obs = appObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
         }
@@ -790,6 +837,12 @@ final class MacGestureService: Service, @unchecked Sendable {
             let frontApp = NSWorkspace.shared.frontmostApplication
             let local = frontApp?.processIdentifier == getpid()
             switch action {
+            case "capture_capture", "capture_pin", "capture_toggle", "capture_shelf", "capture_qr":
+                self.lock.lock()
+                let callback = self.auxEventHandler ?? self.onEvent
+                self.lock.unlock()
+                callback?(Event(kind: "capture_action", x: 0, y: 0, bundleID: "",
+                                extra: String(action.dropFirst("capture_".count))))
             case "quit_app":
                 guard let front = frontApp else { return }
                 if local {
@@ -1348,6 +1401,16 @@ final class MacGestureService: Service, @unchecked Sendable {
         }
 
         lock.lock()
+        if type == .scrollWheel && usesMouseWheelPreferences(captureActive: captureActive, tracking: isTracking) {
+            let cfg = config
+            lock.unlock()
+            applyMouseWheelPreferences(event, reverse: cfg.reverseScroll, speed: cfg.scrollSpeed)
+            return Unmanaged.passUnretained(event)
+        }
+        if captureActive {
+            lock.unlock()
+            return Unmanaged.passUnretained(event)
+        }
         let cfg = config
         let callback = onEvent
         let tracking = isTracking
@@ -1639,27 +1702,6 @@ final class MacGestureService: Service, @unchecked Sendable {
             return nil
 
         case .scrollWheel:
-            if !tracking {
-                let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
-                let sign: Double = cfg.reverseScroll ? -1.0 : 1.0
-                let speed: Double = cfg.scrollSpeed > 0 ? cfg.scrollSpeed : 1.0
-                let scale = sign * speed
-                if !isContinuous && scale != 1.0 {
-                    let d1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
-                    let p1 = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
-                    let f1 = event.getIntegerValueField(.scrollWheelEventFixedPtDeltaAxis1)
-                    var newD1 = Int64((Double(d1) * scale).rounded())
-                    if d1 != 0 && newD1 == 0 {
-                        newD1 = (Double(d1) * scale) >= 0 ? 1 : -1
-                    }
-                    let newP1 = Int64((Double(p1) * scale).rounded())
-                    let newF1 = Int64((Double(f1) * scale).rounded())
-                    event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: newD1)
-                    event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: newP1)
-                    event.setIntegerValueField(.scrollWheelEventFixedPtDeltaAxis1, value: newF1)
-                }
-                return Unmanaged.passUnretained(event)
-            }
             var deltaY = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
             if deltaY == 0 {
                 deltaY = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)

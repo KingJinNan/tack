@@ -21,11 +21,13 @@ import (
 
 	"tack/internal/battery"
 	"tack/internal/ble"
+	"tack/internal/capture"
 	"tack/internal/display"
 	"tack/internal/gesture"
 	"tack/internal/keymap"
 	"tack/internal/tis"
 	"tack/internal/updater"
+	capturemod "tack/modules/capture"
 	gesturemod "tack/modules/gesture"
 )
 
@@ -64,6 +66,7 @@ func parseAppVersion(data []byte) string {
 
 // config is what the app keeps between launches.
 type config struct {
+	Capture capture.Config `json:"capture"`
 	Locked   bool   `json:"locked"`
 	LockedID string `json:"lockedID"`
 	// Seen lists the input sources at the last refresh, so that a source the
@@ -91,6 +94,7 @@ func (c config) autoCheckUpdateEnabled() bool {
 }
 
 func exportFullConfigJSON(c config) ([]byte, error) {
+	c.Capture = capture.NormalizeConfig(c.Capture)
 	gesture.NormalizeConfig(&c.Gesture)
 	c.Display = display.NormalizeConfig(c.Display)
 	c.BLE = ble.NormalizeConfig(c.BLE)
@@ -106,12 +110,16 @@ func importFullConfigJSON(data []byte, fallback config) (config, error) {
 	}
 	if _, hasGesture := probe["gesture"]; hasGesture {
 		next := fallback
+		if _, ok := probe["capture"]; ok {
+			next.Capture = capture.DefaultConfig()
+		}
 		// A missing layout or omitted exclusion list must not inherit stale settings.
 		next.Gesture.Layout = gesture.LayoutConfig{}
 		if err := json.Unmarshal(data, &next); err != nil {
 			return config{}, err
 		}
 		gesture.NormalizeConfig(&next.Gesture)
+		next.Capture = capture.NormalizeConfig(next.Capture)
 		next.Display = display.NormalizeConfig(next.Display)
 		next.BLE = ble.NormalizeConfig(next.BLE)
 		next.Battery = battery.NormalizeConfig(next.Battery)
@@ -137,6 +145,8 @@ type updateState struct {
 // app is the state of the app: the configuration, the input sources the
 // system has, and the menu the user works with.
 type app struct {
+	captureSvc capturemod.Service
+	captureKeys map[string]string
 	mu       sync.Mutex
 	cfg      config
 	sources  []tis.Source
@@ -216,6 +226,7 @@ func configPath() string {
 
 func (a *app) load() {
 	a.mu.Lock()
+	a.cfg.Capture = capture.DefaultConfig()
 	data, err := os.ReadFile(configPath())
 	if err != nil {
 		// The app was called IMLock at first: keep its settings.
@@ -235,6 +246,7 @@ func (a *app) load() {
 		return
 	}
 	_ = json.Unmarshal(data, &a.cfg)
+	a.cfg.Capture = capture.NormalizeConfig(a.cfg.Capture)
 	prevVer := a.cfg.Gesture.ConfigVersion
 	gesture.NormalizeConfig(&a.cfg.Gesture)
 	a.cfg.BLE = ble.NormalizeConfig(a.cfg.BLE)
@@ -461,6 +473,8 @@ func (a *app) buildMenu() {
 	}
 
 	items := []*mygo.MenuItem{
+		{ID: "capture_menu", Label: "截图与贴图", Submenu: a.captureMenu()},
+		mygo.Separator(),
 		{ID: "lock", Label: "锁定输入法", Type: mygo.MenuItemCheckbox, Click: func(item *mygo.MenuItem, _ *mygo.Window) {
 			a.setLocked(item.Checked)
 		}},
@@ -1276,6 +1290,10 @@ func (a *app) handleGestureEvent(ev gesturemod.Event) {
 
 	case "cc_toggle_screen_clean", "screen_clean_hotkey":
 		go a.toggleScreenClean()
+	case "cc_capture":
+		a.runCapture("capture")
+	case "capture_action":
+		a.runCapture(ev.Extra)
 
 	case "cc_toggle_keyboard_lock", "keyboard_lock_hotkey":
 		go a.toggleKeyboardLock()
@@ -2944,6 +2962,7 @@ func main() {
 		}
 		a.tray = tray
 		a.initGesture()
+		a.initCapture()
 		a.buildMenu()
 		go a.loop()
 		go a.batteryLoop()

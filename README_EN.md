@@ -81,6 +81,14 @@ Built with Go and Swift ([MyGo](https://mygo.run) `v1.0.0-beta.9`) — zero cgo,
 - The sidebar includes Input Method, Keyboard, Gestures, Mouse & Scroll, Window Switcher, Window Layout, Bluetooth, Displays, Battery, and General (with full-config JSON export/import).
 - **Online updates**: Built-in **GitHub Releases** updater with Developer ID signature and Apple notarization verification.
 
+### 12. Screenshots and pins
+- Start from Control Center or the tray menu. Assign shortcuts in Settings → 截图与贴图. Drag a region, click a window or press F for the current display. Return before selection saves and copies the current display.
+- Press R, O, L, T or 1 for rectangle, ellipse, line, text or counter. Copy and close with ⌘C, save with Space or ⌘S, or pin with P or ⌘P. The More menu lets you copy and keep editing or choose a name and location with Save As. Double-click or Return on a selection copies by default. The default save folder is `~/Pictures/Tack`.
+- For long pages, select a region on one display and scroll vertically or horizontally. Choose Annotate to edit or Finish to run the configured actions. Automatic scrolling under More falls back to manual without Accessibility permission. Images are limited to 64 million pixels and 65,535 pixels along the scrolling axis.
+- Drag pins to move, scroll to zoom, or hold Command while scrolling to adjust opacity. Swap the two gestures in Settings. Press S to toggle thumbnail size or Z for original size. Right-click to rotate or flip. Option-click to restore mouse input on a click-through pin.
+- The temporary shelf is off by default on new installations. Choose hanging, compact or preview mode to enable it. Compact and preview shelves can dock in any corner, with the top right as the default. Drag a single preview directly or hover to reveal its controls. Command-click or Shift-click to drag several images together. Older images can be evicted to limit memory. Disabling the shelf or quitting clears its contents.
+- Scan QR codes locally from a selection, clipboard image, pin or shelf. Compare the result with the image, edit the text, rescan or choose a copy format. The gear menu enables optional automatic copying for single codes. Links open only on request.
+
 ---
 
 ## Screenshots
@@ -134,7 +142,7 @@ Tack requests system permissions on demand—if you don't use a feature, you don
 | **Accessibility** | Global gesture recognition, mouse button mapping, scroll customization, window switcher control, Screen Clean / Keyboard Lock, and typing the login password on BLE unlock. **Not required if you only use Input Method pinning.** | Required for gestures, mouse, window switcher, clean/lock, or BLE unlock |
 | **Bluetooth** | Scanning nearby BLE devices and monitoring device batteries and RSSI for proximity auto-unlock. | Required only for Bluetooth Unlock or battery monitor |
 | **Input Monitoring** | Listening to and diverting the Logitech **Mode Shift** button via HID++ 2.0. | Required only for Logitech Mode Shift mapping |
-| **Screen Recording** | Rendering live window thumbnail previews via ScreenCaptureKit when hovering multi-window cards. | Optional (app & window switching still works without it) |
+| **Screen Recording** | Screenshots, scrolling capture, on-screen QR codes and live window previews. | Required for screen capture. Clipboard images work without it. |
 | **Background Daemon (`SMAppService`)** | Writing `CHIE` to `AppleSMC` for battery auto-discharge and 4-step calibration, approved in System Settings → Login Items & Extensions (Touch ID supported). | Required only for battery auto-discharge & calibration |
 
 ---

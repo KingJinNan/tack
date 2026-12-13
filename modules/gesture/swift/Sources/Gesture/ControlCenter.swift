@@ -521,6 +521,13 @@ final class ControlCenterController: NSObject {
         )
         quitRow.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
+        let captureRow = HoverRowButton(
+            title: "开始截图…", symbolName: "camera.viewfinder",
+            defaultAlpha: 0, hoverAlpha: 0.10, target: self, action: #selector(onCaptureClicked)
+        )
+        footerStack.addArrangedSubview(captureRow)
+        captureRow.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        captureRow.widthAnchor.constraint(equalTo: footerStack.widthAnchor).isActive = true
         footerStack.addArrangedSubview(settingsRow)
         footerStack.addArrangedSubview(updateRow)
         footerStack.addArrangedSubview(divider)
@@ -1379,6 +1386,11 @@ final class ControlCenterController: NSObject {
         } else if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
             NSWorkspace.shared.open(url, configuration: cfg, completionHandler: nil)
         }
+    }
+
+    @objc private func onCaptureClicked() {
+        hide()
+        emit("cc_capture")
     }
 
     @objc private func onSettingsClicked() {

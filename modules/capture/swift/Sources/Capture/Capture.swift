@@ -1,0 +1,210 @@
+import AppKit
+import UniformTypeIdentifiers
+
+@MainActor
+func makeService() -> any Service { CaptureService() }
+
+@MainActor
+final class CaptureService: Service {
+    private let selection = SelectionSession()
+    private let scroll = ScrollCapture()
+    private let shelf = ShelfManager()
+    private let pins = PinManager()
+    private lazy var results = QRResults()
+    private var options: Options?
+    private var scanning: Task<Void, Never>?
+    private var stopped = false
+    private lazy var captureSound = NSSound(named: "Tink")
+    private var active = false {
+        didSet {
+            guard active != oldValue else { return }
+            if !active { shelf.suspend(false) }
+            NotificationCenter.default.post(name: .init("dev.sgaxun.tack.capture.active"), object: active)
+        }
+    }
+
+    init() {
+        selection.onCovered = { [weak self] in self?.shelf.coveredBySelection() }
+        selection.onAction = { [weak self] action, image, rect, document in
+            self?.selected(action, image: image, rect: rect, document: document)
+        }
+        shelf.onAction = { [weak self] action, image, document in self?.perform(action, image, document) }
+        pins.onAction = shelf.onAction
+    }
+
+    func configure(options o: Options) {
+        guard !stopped else { return }
+        options = o
+        selection.border = o.border
+        pins.configure(scale: o.scale, opacity: o.opacity, border: o.pinBorder, shadow: o.pinShadow,
+                       rounded: o.rounded, doubleClose: o.doubleClose, restore: o.restore, reverse: o.reverse)
+        shelf.configure(mode: o.shelfMode, display: o.shelfDisplay, corner: o.shelfCorner, hover: o.hover,
+                        duration: o.duration, capacity: o.capacity, removeOnDrop: o.removeOnDrop)
+    }
+
+    func displays() -> [String] { NSScreen.screens.map(\.localizedName) }
+
+    func run(action: String) {
+        guard let o = options, !stopped, !active else { return }
+        switch action {
+        case "capture", "qr", "captureHotkey", "qrHotkey":
+            guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+                let alert = NSAlert()
+                alert.messageText = "截图需要屏幕录制权限"
+                alert.informativeText = "请在系统设置中允许 Tack 录制屏幕，按系统提示重新打开 Tack。"
+                alert.addButton(withTitle: "打开系统设置")
+                alert.addButton(withTitle: "取消")
+                if alert.runModal() == .alertFirstButtonReturn,
+                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                }
+                return
+            }
+            scanning?.cancel()
+            let hotkey = action.hasSuffix("Hotkey")
+            let shelfIDs = hotkey && !results.isVisible ? shelf.captureWindowIDs : []
+            let needsDismissal = !hotkey || (shelf.shown && shelfIDs.isEmpty) || results.isVisible
+            results.hide()
+            shelf.suspend(true, untilCovered: !shelfIDs.isEmpty)
+            active = true
+            // A plain shortcut has no menu to dismiss. Freeze before the desktop moves.
+            DispatchQueue.main.asyncAfter(deadline: .now() + (needsDismissal ? 0.12 : 0)) { [weak self] in
+                guard let self, !self.stopped, self.active else { return }
+                self.selection.start(cursor: o.cursor, crosshair: o.crosshair, magnifier: o.magnifier,
+                                     hint: o.hint, shadow: o.shadow, doubleRight: o.doubleRight,
+                                     disableRight: o.disableRight, qrOnly: action.hasPrefix("qr"), excluding: shelfIDs)
+            }
+        case "pin", "clipboardQR":
+            guard let image = ImageExporter.clipboardImage() else { report("剪贴板中没有图片"); return }
+            perform(action == "pin" ? "pin" : "qr", image)
+        case "toggle": pins.toggle()
+        case "unlock": pins.unlockAll()
+        case "shelf": shelf.toggle()
+        default: break
+        }
+    }
+
+    private func selected(_ action: String, image: CGImage?, rect: CGRect, document: AnnotationDocument?) {
+        guard !stopped, let o = options else { return }
+        if action == "copyKeep", let image {
+            if !ImageExporter.copy(image) { report("写入剪贴板失败") }
+            else if o.sound { captureSound?.play() }
+            return
+        }
+        if action == "scroll" || action == "autoScroll" {
+            guard rect.width >= 16, rect.height >= 32, NSScreen.screens.contains(where: { $0.frame.contains(rect) }) else {
+                active = false
+                report("滚动截图请在一块屏幕内选择至少 16 × 32 的区域")
+                return
+            }
+            scroll.start(rect: rect, automatic: action == "autoScroll") { [weak self] longImage, next in
+                guard let self, !self.stopped else { return }
+                if next == "back" {
+                    self.selection.start(cursor: o.cursor, crosshair: o.crosshair, magnifier: o.magnifier,
+                                         hint: o.hint, shadow: o.shadow, doubleRight: o.doubleRight,
+                                         disableRight: o.disableRight, restoring: rect)
+                } else if let longImage, next == "edit" {
+                    self.selection.edit(longImage)
+                } else {
+                    let output = longImage.map { o.border && next != "qr" ? ImageExporter.bordered($0) : $0 }
+                    self.selected(next, image: output, rect: .zero, document: nil)
+                }
+            }
+            return
+        }
+        guard let output = image else {
+            active = false
+            if action == "error" { report("无法获取截图，请检查屏幕录制权限和显示器连接") }
+            return
+        }
+        if action == "qr" { active = false; perform("qr", output); return }
+        let finishing = action == "doubleClick" || action == "finish"
+        if action == "pin" || (finishing && o.doublePin) {
+            pins.add(output, at: rect, document: document)
+        }
+        // Add while suspended so resuming shows only the final shelf.
+        shelf.add(output, document: document)
+        active = false
+        if o.sound {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.stopped else { return }
+                self.captureSound?.play()
+            }
+        }
+        if action == "fullScreen" {
+            perform("copy", output)
+            perform("save", output)
+        } else if finishing {
+            if o.doubleCopy { perform("copy", output) }
+            if o.doubleSave { perform("save", output) }
+        } else if action != "pin" {
+            perform(action, output)
+        }
+    }
+
+    private func perform(_ action: String, _ image: CGImage, _ document: AnnotationDocument? = nil) {
+        guard let o = options, !stopped, !active else { return }
+        switch action {
+        case "copy":
+            if !ImageExporter.copy(image) { report("写入剪贴板失败") }
+        case "save", "saveAs":
+            let destination: URL?
+            if action == "saveAs" {
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [o.format == "jpeg" ? .jpeg : .png]
+                panel.nameFieldStringValue = ImageExporter.baseName(o, date: Date())
+                panel.directoryURL = URL(fileURLWithPath: (o.directory as NSString).expandingTildeInPath)
+                panel.canCreateDirectories = true
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                destination = url
+            } else { destination = nil }
+            Task { [weak self] in
+                do { _ = try await Task.detached { try ImageExporter.save(image, options: o, to: destination) }.value }
+                catch { self?.report("保存截图失败", detail: error.localizedDescription) }
+            }
+        case "edit":
+            shelf.suspend(true)
+            active = true
+            selection.edit(image, document: document)
+        case "pin": pins.add(image, at: .zero, document: document)
+        case "qr":
+            scanning?.cancel()
+            scanning = Task { [weak self] in
+                do {
+                    let values = try await Task.detached { try QRCode.decode(image) }.value
+                    guard let self, !Task.isCancelled else { return }
+                    if values.isEmpty { self.report("未识别到二维码，请保留二维码周围的白边") }
+                    else {
+                        self.results.show(values, image: image) { [weak self] source in
+                            self?.perform("qr", source)
+                        }
+                    }
+                } catch {
+                    if !Task.isCancelled { self?.report("二维码识别失败", detail: error.localizedDescription) }
+                }
+            }
+        default: break
+        }
+    }
+
+    private func report(_ title: String, detail: String = "") {
+        guard !stopped else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
+    func shutdown() {
+        guard !stopped else { return }
+        stopped = true
+        scanning?.cancel()
+        results.hide()
+        selection.close()
+        scroll.cancel()
+        shelf.shutdown()
+        pins.shutdown()
+        active = false
+    }
+}
