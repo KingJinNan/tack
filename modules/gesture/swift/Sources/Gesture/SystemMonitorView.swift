@@ -35,10 +35,26 @@ enum MonitorLevel: Int, Comparable {
 
 /// Identity colours: CPU blue, memory purple, GPU teal. Orange, red and the
 /// green status dot stay reserved for state.
+/// Graphics (curves, bars) need 3:1 against the card and use the system hues;
+/// labels need 4.5:1, so text is darker in light mode and lighter in dark mode.
 private extension NSColor {
+    static func adaptive(light: UInt32, dark: UInt32) -> NSColor {
+        func rgb(_ v: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat(v >> 16 & 0xFF) / 255, green: CGFloat(v >> 8 & 0xFF) / 255,
+                    blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+        }
+        return NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light)
+        }
+    }
+
     static let cpuAccent = NSColor.systemBlue
     static let memoryAccent = NSColor.systemPurple
-    static let gpuAccent = NSColor.systemTeal
+    // System teal is only 2.4:1 on a light card, so light mode uses a deeper teal.
+    static let gpuAccent = adaptive(light: 0x13889A, dark: 0x40C8E0)
+    static let cpuText = adaptive(light: 0x0062CC, dark: 0x4DA3FF)
+    static let memoryText = adaptive(light: 0x8A3FC0, dark: 0xC97CF5)
+    static let gpuText = adaptive(light: 0x0B6E7C, dark: 0x40C8E0)
 }
 
 @MainActor
@@ -538,7 +554,7 @@ final class SystemMonitorView: NSView {
 
     private func buildCPU() {
         let c = cpuCard.content
-        cpuTitle = label(c, NSRect(x: 12, y: 10, width: 60, height: 14), 11, weight: .semibold, color: .cpuAccent)
+        cpuTitle = label(c, NSRect(x: 12, y: 10, width: 60, height: 14), 11, weight: .semibold, color: .cpuText)
         cpuTitle.stringValue = "CPU"
         cpuTemp = label(c, NSRect(x: 72, y: 10, width: 60, height: 14), 11, color: .secondaryLabelColor, right: true)
         cpuValue = label(c, NSRect(x: 12, y: 29, width: 60, height: 28), 24, weight: .bold)
@@ -550,7 +566,7 @@ final class SystemMonitorView: NSView {
 
     private func buildMemory() {
         let c = memCard.content
-        memTitle = label(c, NSRect(x: 12, y: 10, width: 60, height: 14), 11, weight: .semibold, color: .memoryAccent)
+        memTitle = label(c, NSRect(x: 12, y: 10, width: 60, height: 14), 11, weight: .semibold, color: .memoryText)
         memTitle.stringValue = "内存"
         memChip = label(c, NSRect(x: 96, y: 9, width: 36, height: 16), 10.5, weight: .semibold)
         memChip.alignment = .center
@@ -580,7 +596,7 @@ final class SystemMonitorView: NSView {
             return (name, text)
         }
         let gpu = row(0, "GPU")
-        gpu.0.textColor = .gpuAccent
+        gpu.0.textColor = .gpuText
         gpuText = gpu.1
         netText = row(1, "网络").1
         diskText = row(2, "磁盘").1
@@ -712,7 +728,7 @@ final class SystemMonitorView: NSView {
         }
         cpuValue.stringValue = cpu.map { String(format: "%.0f%%", $0) } ?? "—"
         cpuValue.textColor = cpuLevel.ink
-        cpuTitle.textColor = cpuLevel.accent(.cpuAccent)
+        cpuTitle.textColor = cpuLevel.accent(.cpuText)
         cpuTemp.stringValue = s.sensors.map { $0.cpuc > 0 ? String(format: "%.0f°C", $0.cpuc) : "" } ?? ""
         cpuTemp.textColor = cpuLevel == .normal ? .secondaryLabelColor : cpuLevel.ink
         cores.tint = cpuLevel.accent(.cpuAccent)
@@ -743,7 +759,7 @@ final class SystemMonitorView: NSView {
         let used = s.memory.map { 100 * $0 / s.total }
         memValue.stringValue = used.map { String(format: "%.0f%%", $0) } ?? "—"
         memValue.textColor = pressure.ink
-        memTitle.textColor = pressure.accent(.memoryAccent)
+        memTitle.textColor = pressure.accent(.memoryText)
         memChip.stringValue = s.pressure
         memChip.textColor = pressure == .normal ? .secondaryLabelColor : pressure.ink
         memChip.layer?.backgroundColor = s.pressure.isEmpty ? nil
