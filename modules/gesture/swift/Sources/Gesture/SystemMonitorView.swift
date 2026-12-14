@@ -384,8 +384,7 @@ private final class StatusDot: NSView {
 /// One process line. Hovering an app shows Quit; a second click confirms, ⌥ forces.
 private final class ProcessRow: NSView {
     override var isFlipped: Bool { true }
-    private(set) var pid: pid_t = 0
-    var onQuit: ((pid_t, Bool) -> Void)?
+    var onQuit: ((Bool) -> Void)?
     private let icon = NSImageView(frame: NSRect(x: 6, y: 8, width: 16, height: 16))
     private let highlight = NSView()
     private let barTrack = NSView()
@@ -425,10 +424,8 @@ private final class ProcessRow: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(pid: pid_t, name text: String, image: NSImage, reading: String, fraction: Double,
+    func configure(name text: String, image: NSImage, reading: String, fraction: Double,
                    accent: NSColor, hot: Bool, canQuit quitable: Bool) {
-        if pid != self.pid { confirming = false }
-        self.pid = pid
         canQuit = quitable
         icon.image = image
         name.stringValue = text
@@ -480,7 +477,7 @@ private final class ProcessRow: NSView {
             return
         }
         confirming = false
-        onQuit?(pid, NSEvent.modifierFlags.contains(.option))
+        onQuit?(NSEvent.modifierFlags.contains(.option))
         refreshQuit()
     }
 }
@@ -492,7 +489,7 @@ final class SystemMonitorView: NSView {
     private struct ProcessMeta {
         let name: String
         let image: NSImage
-        let canQuit: Bool
+        let application: NSRunningApplication?
     }
 
     private var height: NSLayoutConstraint!
@@ -519,9 +516,9 @@ final class SystemMonitorView: NSView {
 
     private let processCard = Card(NSRect(x: 0, y: 310, width: 296, height: 204))
     private let sort = NSSegmentedControl(labels: ["CPU", "内存"], trackingMode: .selectOne, target: nil, action: nil)
-    private var rows: [pid_t: ProcessRow] = [:]
-    private var fading: Set<pid_t> = []
-    private var metas: [pid_t: ProcessMeta] = [:]
+    private var rows: [ProcessIdentity: ProcessRow] = [:]
+    private var fading: Set<ProcessIdentity> = []
+    private var metas: [ProcessIdentity: ProcessMeta] = [:]
 
     private var batteryShown = true
     private var sample: SystemSample?
@@ -678,6 +675,7 @@ final class SystemMonitorView: NSView {
         rows.values.forEach { $0.removeFromSuperview() }
         rows.removeAll()
         fading.removeAll()
+        metas.removeAll()
         sample = nil
         cpuHighSince = nil
         level = .normal
@@ -823,13 +821,14 @@ final class SystemMonitorView: NSView {
     }
 
     private func meta(_ p: ProcessUsage) -> ProcessMeta {
-        if let cached = metas[p.pid] { return cached }
-        let app = NSRunningApplication(processIdentifier: p.pid)
+        if let cached = metas[p.identity] { return cached }
+        let candidate = NSRunningApplication(processIdentifier: p.identity.pid)
+        let app = p.identity.isCurrent() ? candidate : nil
         let name = app?.localizedName ?? p.name
         let image = app?.icon ?? Self.letterIcon(name)
-        let canQuit = app?.activationPolicy == .regular && p.pid != getpid()
-        let result = ProcessMeta(name: name, image: image, canQuit: canQuit)
-        metas[p.pid] = result
+        let canQuit = app?.activationPolicy == .regular && p.identity.pid != getpid()
+        let result = ProcessMeta(name: name, image: image, application: canQuit ? app : nil)
+        metas[p.identity] = result
         return result
     }
 
@@ -852,13 +851,13 @@ final class SystemMonitorView: NSView {
         let byMemory = sort.selectedSegment == 1
         let list = byMemory ? s.memoryProcesses : s.processes
         let top = max(0.001, list.first.map { byMemory ? $0.memory : $0.cpu } ?? 1)
-        let hot = !byMemory && cpuLevel == .critical ? list.first?.pid : nil
+        let hot = !byMemory && cpuLevel == .critical ? list.first?.identity : nil
         // Rows that finished fading out last time leave now.
-        for pid in fading where !list.contains(where: { $0.pid == pid }) {
-            rows.removeValue(forKey: pid)?.removeFromSuperview()
+        for identity in fading where !list.contains(where: { $0.identity == identity }) {
+            rows.removeValue(forKey: identity)?.removeFromSuperview()
         }
         fading.removeAll()
-        let live = Set(list.map(\.pid))
+        let live = Set(list.map(\.identity))
         metas = metas.filter { live.contains($0.key) || rows[$0.key] != nil }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated && !reduceMotion ? 0.25 : 0
@@ -866,31 +865,33 @@ final class SystemMonitorView: NSView {
             for (rank, p) in list.enumerated() {
                 let frame = NSRect(x: 6, y: 32 + CGFloat(rank) * 32, width: 284, height: 32)
                 let row: ProcessRow
-                if let existing = self.rows[p.pid] {
+                if let existing = self.rows[p.identity] {
                     row = existing
                     row.animator().frame = frame
                 } else {
                     row = ProcessRow(width: 284)
                     row.frame = frame
                     row.alphaValue = 0
-                    row.onQuit = { pid, force in
-                        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-                        _ = force ? app.forceTerminate() : app.terminate()
-                    }
                     self.processCard.content.addSubview(row)
-                    self.rows[p.pid] = row
+                    self.rows[p.identity] = row
                 }
                 row.animator().alphaValue = 1
                 let info = self.meta(p)
                 let reading = byMemory ? bytes(p.memory)
                     : (p.cpu >= 100 ? String(format: "%.0f%%", p.cpu) : String(format: "%.1f%%", p.cpu))
-                row.configure(pid: p.pid, name: info.name, image: info.image, reading: reading,
+                row.onQuit = { [identity = p.identity, app = info.application] force in
+                    // Keep the displayed application instance and reject stale samples at confirmation.
+                    guard let app, !app.isTerminated, app.activationPolicy == .regular,
+                          identity.isCurrent() else { return }
+                    _ = force ? app.forceTerminate() : app.terminate()
+                }
+                row.configure(name: info.name, image: info.image, reading: reading,
                               fraction: (byMemory ? p.memory : p.cpu) / top,
-                              accent: byMemory ? .memoryAccent : .cpuAccent, hot: p.pid == hot, canQuit: info.canQuit)
+                              accent: byMemory ? .memoryAccent : .cpuAccent, hot: p.identity == hot, canQuit: info.application != nil)
             }
-            for (pid, row) in self.rows where !live.contains(pid) {
+            for (identity, row) in self.rows where !live.contains(identity) {
                 row.animator().alphaValue = 0
-                self.fading.insert(pid)
+                self.fading.insert(identity)
             }
         }
     }

@@ -2,8 +2,25 @@ import Foundation
 import IOKit
 import SystemConfiguration
 
+struct ProcessIdentity: Hashable {
+    let pid: pid_t
+    let start: UInt64
+
+    static func startTime(_ info: proc_bsdinfo) -> UInt64 {
+        info.pbi_start_tvsec &* 1_000_000 &+ info.pbi_start_tvusec
+    }
+
+    func isCurrent() -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        return pid > 0 && start > 0 &&
+            proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size &&
+            Self.startTime(info) == start
+    }
+}
+
 struct ProcessUsage: Equatable {
-    var pid: pid_t = 0
+    let identity: ProcessIdentity
     var name: String
     var memory: Double
     var cpu: Double
@@ -237,7 +254,7 @@ final class SystemSampler {
             var info = proc_taskallinfo()
             let size = Int32(MemoryLayout.size(ofValue: info))
             guard proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size else { continue }
-            let start = info.pbsd.pbi_start_tvsec &* 1_000_000 &+ info.pbsd.pbi_start_tvusec
+            let start = ProcessIdentity.startTime(info.pbsd)
             let ticks = info.ptinfo.pti_total_user &+ info.ptinfo.pti_total_system
             next[pid] = (start, ticks)
             var cpu = 0.0
@@ -247,7 +264,8 @@ final class SystemSampler {
             let name = withUnsafeBytes(of: info.pbsd.pbi_name) {
                 String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
             }
-            candidates.append(ProcessUsage(pid: pid, name: name.isEmpty ? "PID \(pid)" : name,
+            candidates.append(ProcessUsage(identity: ProcessIdentity(pid: pid, start: start),
+                                           name: name.isEmpty ? "PID \(pid)" : name,
                                            memory: Double(info.ptinfo.pti_resident_size), cpu: cpu))
         }
         sample.processes = sample.hasProcessDelta

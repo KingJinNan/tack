@@ -3,6 +3,39 @@ import XCTest
 @testable import Gesture
 
 final class SystemMonitorTests: XCTestCase {
+    func testProcessIdentityRejectsReusedPID() {
+        var info = proc_taskallinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        XCTAssertEqual(proc_pidinfo(getpid(), PROC_PIDTASKALLINFO, 0, &info, size), size)
+        let start = ProcessIdentity.startTime(info.pbsd)
+        XCTAssertTrue(ProcessIdentity(pid: getpid(), start: start).isCurrent())
+        XCTAssertFalse(ProcessIdentity(pid: getpid(), start: start + 1).isCurrent())
+    }
+
+    @MainActor
+    func testMemoryRankingAfterPIDReuse() throws {
+        _ = NSApplication.shared
+        let view = SystemMonitorView(frame: .zero)
+        func descendants(_ parent: NSView) -> [NSView] {
+            parent.subviews.flatMap { [$0] + descendants($0) }
+        }
+        let sort = try XCTUnwrap(descendants(view).compactMap { $0 as? NSSegmentedControl }.first)
+        sort.selectedSegment = 1
+        func render(_ start: UInt64, _ name: String) -> [String] {
+            let id = ProcessIdentity(pid: 900001, start: start)
+            var sample = SystemSample()
+            sample.memoryProcesses = [ProcessUsage(identity: id, name: name, memory: 123, cpu: 0)]
+            view.render(sample)
+            return descendants(view).compactMap { ($0 as? NSTextField)?.stringValue }
+        }
+        XCTAssertTrue(render(1, "OldApp").contains("OldApp"))
+        view.clearReadings()
+        let names = render(2, "NewApp")
+        XCTAssertTrue(names.contains("NewApp"))
+        XCTAssertFalse(names.contains("OldApp"))
+        XCTAssertTrue(render(3, "ThirdApp").contains("ThirdApp"))
+    }
+
     func testCoreDeltasAndRollover() {
         XCTAssertEqual(SystemSampler.utilization([], [1, 0, 0, 0]), [])
         XCTAssertEqual(SystemSampler.utilization([.max, 0, 0, 0, 1, 2, 3, 4],
@@ -153,7 +186,7 @@ final class SystemMonitorTests: XCTestCase {
                                           gpu: 57, gpuCores: 14, memory: 25e9, total: 34e9, pressure: "正常",
                                           disk: (152e9, 494e9), network: "Wi-Fi", rates: (21000, 22000),
                                           sensors: MonitorSensors(cpuc: 56, gpuc: 53, fanRPM: [2312, 2280], fanMax: [5500, 6000]))
-                sample.processes = (1...5).map { ProcessUsage(pid: pid_t(900_000 + $0), name: "Process \($0)", memory: 2.66e9, cpu: 105 / Double($0)) }
+                sample.processes = (1...5).map { ProcessUsage(identity: ProcessIdentity(pid: pid_t(900_000 + $0), start: 1), name: "Process \($0)", memory: 2.66e9, cpu: 105 / Double($0)) }
                 sample.memoryProcesses = sample.processes.reversed()
                 sample.memoryParts = (12e9, 4e9, 2e9)
                 sample.efficiencyCores = 2
